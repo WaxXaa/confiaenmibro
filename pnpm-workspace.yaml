@@ -1,0 +1,4 @@
+name: polymarket-dashboard
+packages:
+  - "apps/*"
+  - "packages/*"
