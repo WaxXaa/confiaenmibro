@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  address   String   @unique
+  nickname  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  apiKeys       ApiKey[]
+  botStrategies BotStrategy[]
+  trades        Trade[]
+  sessions      Session[]
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+}
+
+model ApiKey {
+  id         String   @id @default(uuid())
+  userId     String
+  exchange   String   @default("polymarket")
+  key        String
+  secret     String
+  passphrase String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, exchange])
+  @@index([userId])
+}
+
+model BotStrategy {
+  id          String   @id @default(uuid())
+  userId      String
+  name        String
+  type        String
+  config      Json
+  isActive    Boolean  @default(false)
+  isPaper     Boolean  @default(true)
+  totalPnl    Float    @default(0)
+  totalTrades Int      @default(0)
+  winRate     Float    @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trades Trade[]
+
+  @@index([userId])
+  @@index([isActive])
+}
+
+model Trade {
+  id             String   @id @default(uuid())
+  userId         String
+  strategyId     String?
+  marketId       String
+  marketQuestion String?
+  assetId        String
+  side           String
+  price          Float
+  size           Float
+  outcome        String?
+  fees           Float    @default(0)
+  txHash         String?
+  clobOrderId    String?
+  status         String   @default("pending")
+  pnl            Float?
+  isPaper        Boolean  @default(true)
+  executedAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  strategy BotStrategy?  @relation(fields: [strategyId], references: [id])
+
+  @@index([userId])
+  @@index([strategyId])
+  @@index([marketId])
+  @@index([status])
+}
+
+model MarketCache {
+  id        String   @id
+  data      Json
+  updatedAt DateTime @updatedAt
+}

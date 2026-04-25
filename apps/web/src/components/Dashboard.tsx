@@ -1,611 +1,591 @@
-import { useState, useEffect, useRef } from 'react';
-import { 
-  ResponsiveContainer,
-  AreaChart,
-  Area
-} from 'recharts';
-import { 
-  RefreshCw,
-  Zap,
-  Clock,
-  Activity,
-  Wallet,
-  Radio,
-  TrendingUp,
-  TrendingDown,
-  Eye,
-  DollarSign,
-  Plug,
-  LogIn
-} from 'lucide-react';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { AreaChart, Area, ResponsiveContainer } from 'recharts';
+import { AuthPanel } from './AuthPanel';
+import { TradingPanel } from './TradingPanel';
+import { BotPanel } from './BotPanel';
+import { LiveTicker } from './LiveTicker';
+import { NewsFeed } from './NewsFeed';
+import { CategoryNav } from './CategoryNav';
+
+const CATEGORIES = ['all', 'politics', 'sports', 'crypto', 'macro', 'entertainment', 'science'] as const;
+type Cat = typeof CATEGORIES[number];
 
 interface Market {
-  id: string;
-  question: string;
-  volume: number;
-  volumeNum?: number;
-  openInterest: number;
-  outcomePrices: string[];
-  tags: string[];
-  endsAt: string;
-  active: boolean;
-  closed: boolean;
-  oneDayPriceChange?: number;
-  liquidity?: number;
-  liquidityNum?: number;
+  id: string; question: string; conditionId?: string; slug?: string;
+  volume: number; volumeNum?: number; openInterest: number;
+  liquidity?: string; liquidityNum?: number;
+  outcomePrices: string[]; tags: string[]; endsAt?: string; endDate?: string;
+  active?: boolean; closed?: boolean; oneDayPriceChange?: number;
+  clobTokenIds?: string[]; image?: string; description?: string;
+  groupItemTitle?: string;
 }
 
-interface OrderBook {
-  bids: { price: number; size: number }[];
-  asks: { price: number; size: number }[];
-}
-
-interface WalletState {
-  connected: boolean;
-  address: string | null;
-  balance: string | null;
-}
+interface PriceSnapshot { id: string; price: number; direction: 'up' | 'down' | null; }
 
 export function Dashboard() {
   const [markets, setMarkets] = useState<Market[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedMarket, setSelectedMarket] = useState<Market | null>(null);
-  const [orderBook, setOrderBook] = useState<OrderBook | null>(null);
-  const [livePrice, setLivePrice] = useState<number | null>(null);
+  const [livePrices, setLivePrices] = useState<Map<string, PriceSnapshot>>(new Map());
   const [wsConnected, setWsConnected] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
-  const [priceDirection, setPriceDirection] = useState<'up' | 'down' | null>(null);
   const [totalVolume, setTotalVolume] = useState(0);
-  const [priceHistory, setPriceHistory] = useState<{[key: string]: number[]}>({});
-  const [tick, setTick] = useState(0);
-  
-  const [wallet, setWallet] = useState<WalletState>({
-    connected: false,
-    address: null,
-    balance: null
+  const [totalMarkets, setTotalMarkets] = useState(0);
+  const [category, setCategory] = useState<Cat>('all');
+  const [priceHistory, setPriceHistory] = useState<Record<string, number[]>>({});
+  const [sortBy, setSortBy] = useState<'volume' | 'change' | 'newest'>('volume');
+
+  const [authToken, setAuthToken] = useState(localStorage.getItem('cib_token') || '');
+  const [authAddress, setAuthAddress] = useState('');
+  const [authMode, setAuthMode] = useState<'paper' | 'live'>(
+    (localStorage.getItem('cib_mode') as 'paper' | 'live') || 'paper',
+  );
+
+  const [wallet, setWallet] = useState<{connected: boolean; address: string | null; balance: string | null}>({
+    connected: false, address: null, balance: null,
   });
-  
-  const wsRef = useRef<WebSocket | null>(null);
-  const lastPriceRef = useRef<number | null>(null);
-  
+
   const [bankroll, setBankroll] = useState(1000);
   const [riskPercent, setRiskPercent] = useState(2);
+  const [showAuth, setShowAuth] = useState(false);
+  const [showBot, setShowBot] = useState(false);
+  const [newsCount, setNewsCount] = useState(3);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const priceRef = useRef<Map<string, number>>(new Map());
+
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    const interval = setInterval(() => setTick(t => t + 1), 1000);
-    return () => clearInterval(interval);
+    const i = setInterval(() => setTick(t => t + 1), 1000);
+    return () => clearInterval(i);
   }, []);
 
-  useEffect(() => {
-    fetchMarkets();
-    const interval = setInterval(fetchMarkets, 2000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    connectWebSocket();
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-      }
-    };
-  }, []);
-
-  // Check for existing wallet connection on mount
-  useEffect(() => {
-    checkWalletConnection();
-  }, []);
+  useEffect(() => { fetchMarkets(); const i = setInterval(fetchMarkets, 2500); return () => clearInterval(i); }, []);
+  useEffect(() => { connectWS(); return () => { wsRef.current?.close(); }; }, []);
+  useEffect(() => { checkWalletConnection(); }, []);
 
   const connectWallet = async () => {
     try {
-      if (!(window as any).ethereum) {
-        alert('Please install MetaMask wallet!');
-        return;
-      }
-      
-      const accounts = await (window as any).ethereum.request({ 
-        method: 'eth_requestAccounts' 
-      });
-      
+      if (!(window as any).ethereum) { alert('Install MetaMask!'); return; }
+      const accounts = await (window as any).ethereum.request({ method: 'eth_requestAccounts' });
       if (accounts.length > 0) {
         const address = accounts[0];
-        const balance = await (window as any).ethereum.request({
-          method: 'eth_getBalance',
-          params: [address, 'latest']
-        });
-        
+        const balance = await (window as any).ethereum.request({ method: 'eth_getBalance', params: [address, 'latest'] });
         const ethBalance = parseInt(balance, 16) / 1e18;
-        
-        setWallet({
-          connected: true,
-          address: address,
-          balance: ethBalance.toFixed(4)
-        });
+        setWallet({ connected: true, address, balance: ethBalance.toFixed(4) });
       }
-    } catch (error) {
-      console.error('Wallet connection error:', error);
-    }
+    } catch (err) { console.error('Wallet connect error:', err); }
   };
 
   const checkWalletConnection = async () => {
     try {
       if ((window as any).ethereum) {
-        const accounts = await (window as any).ethereum.request({ 
-          method: 'eth_accounts' 
-        });
-        
+        const accounts = await (window as any).ethereum.request({ method: 'eth_accounts' });
         if (accounts.length > 0) {
           const address = accounts[0];
-          const balance = await (window as any).ethereum.request({
-            method: 'eth_getBalance',
-            params: [address, 'latest']
-          });
-          
-          const ethBalance = parseInt(balance, 16) / 1e18;
-          
-          setWallet({
-            connected: true,
-            address: address,
-            balance: ethBalance.toFixed(4)
-          });
+          const balance = await (window as any).ethereum.request({ method: 'eth_getBalance', params: [address, 'latest'] });
+          setWallet({ connected: true, address, balance: (parseInt(balance,16)/1e18).toFixed(4) });
         }
       }
-    } catch (error) {
-      console.error('Wallet check error:', error);
-    }
+    } catch {}
   };
 
-  const disconnectWallet = () => {
-    setWallet({
-      connected: false,
-      address: null,
-      balance: null
-    });
-  };
+  const disconnectWallet = () => { setWallet({ connected: false, address: null, balance: null }); };
 
-  const formatAddress = (addr: string) => {
-    if (!addr) return '';
-    return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
-  };
-
-  const connectWebSocket = () => {
+  const connectWS = () => {
     try {
       const ws = new WebSocket('wss://ws-live-data.polymarket.com');
-      
-      ws.onopen = () => {
-        setWsConnected(true);
-      };
-      
-      ws.onmessage = (event) => {
+      ws.onopen = () => setWsConnected(true);
+      ws.onmessage = (e) => {
         try {
-          const data = JSON.parse(event.data);
-          const newPrice = data.price ?? data.trade?.price;
-          if (newPrice !== undefined) {
-            if (lastPriceRef.current !== null && newPrice !== lastPriceRef.current) {
-              setPriceDirection(newPrice > lastPriceRef.current ? 'up' : 'down');
-              setTimeout(() => setPriceDirection(null), 300);
-            }
-            lastPriceRef.current = newPrice;
-            setLivePrice(newPrice);
+          const d = JSON.parse(e.data);
+          if (d.price !== undefined) {
+            const id = d.asset_id || d.assetId || d.market;
+            if (!id) return;
+            const prev = priceRef.current.get(id);
+            const dir = prev != null ? (d.price > prev ? 'up' : d.price < prev ? 'down' : null) : null;
+            priceRef.current.set(id, d.price);
+            setLivePrices(prev => {
+              const next = new Map(prev);
+              next.set(id, { id, price: d.price, direction: dir });
+              return next;
+            });
             setLastUpdate(new Date());
           }
         } catch {}
       };
-      
-      ws.onclose = () => {
-        setWsConnected(false);
-        setTimeout(connectWebSocket, 2000);
-      };
-      
-      ws.onerror = () => {
-        setWsConnected(false);
-      };
-      
+      ws.onclose = () => { setWsConnected(false); setTimeout(connectWS, 2000); };
+      ws.onerror = () => setWsConnected(false);
       wsRef.current = ws;
     } catch {}
   };
 
   const fetchMarkets = async () => {
     try {
-      const response = await fetch('http://localhost:3001/markets?limit=50');
-      if (!response.ok) throw new Error('API error');
-      const data = await response.json();
-      setMarkets(Array.isArray(data) ? data : []);
-      
-      const total = data.reduce((acc: number, m: Market) => acc + (m.volumeNum || m.volume || 0), 0);
-      setTotalVolume(total);
-      
-      data.forEach((m: Market) => {
-        const prob = formatProb(m.outcomePrices);
+      const res = await fetch('http://localhost:3001/markets?limit=60');
+      if (!res.ok) throw new Error('API error');
+      const data: Market[] = await res.json();
+      const active = Array.isArray(data) ? data.filter(m => m.active !== false && m.closed !== true) : [];
+      setMarkets(active);
+      setTotalMarkets(active.length);
+      const vol = active.reduce((s, m) => s + (m.volumeNum || m.volume || 0), 0);
+      setTotalVolume(vol);
+      active.forEach(m => {
+        const p = getPrice(m);
         setPriceHistory(prev => {
-          const history = prev[m.id] || [];
-          const newHistory = [...history, prob].slice(-20);
-          return { ...prev, [m.id]: newHistory };
+          const h = prev[m.id] || [];
+          return { ...prev, [m.id]: [...h, p].slice(-25) };
         });
       });
-    } catch (error) {
-    } finally {
-      setLoading(false);
-    }
+    } catch {} finally { setLoading(false); }
   };
 
-  const fetchOrderBook = async (marketId: string) => {
-    try {
-      const response = await fetch(`http://localhost:3001/markets/${marketId}/orderbook`);
-      if (response.ok) {
-        const data = await response.json();
-        setOrderBook(data);
-      }
-    } catch {}
-  };
-
-  const formatVol = (vol: number) => {
-    if (!vol) return '$0';
-    if (vol >= 1000000) return `$${(vol / 1000000).toFixed(1)}M`;
-    if (vol >= 1000) return `$${(vol / 1000).toFixed(1)}K`;
-    return `$${vol}`;
-  };
-
-  const formatProb = (prob: string | string[] | undefined) => {
-    if (!prob) return 50;
-    let val = Array.isArray(prob) ? prob[0] : prob;
+  const getPrice = (m: Market): number => {
+    const live = livePrices.get(m.conditionId || m.id);
+    if (live) return live.price;
+    const prices = m.outcomePrices;
+    if (!prices) return 0.5;
+    let val = Array.isArray(prices) ? prices[0] : prices;
     if (typeof val === 'string') {
-      try { val = JSON.parse(val)[0]; } catch {}
+      try { val = JSON.parse(val); if (Array.isArray(val)) val = val[0]; } catch {}
     }
-    const num = parseFloat(val) * 100;
-    return isNaN(num) ? 50 : num;
+    const num = parseFloat(String(val));
+    return isNaN(num) ? 0.5 : num;
   };
 
-  const sortedMarkets = [...markets]
-    .filter(m => m && m.question && m.active !== false && m.closed !== true)
-    .sort((a, b) => (b.volumeNum || b.volume || 0) - (a.volumeNum || a.volume || 0))
-    .slice(0, 20);
-
-  const MarketCard = ({ market, rank }: { market: Market; rank: number }) => {
-    const prob = formatProb(market.outcomePrices);
-    const isGreen = prob >= 50;
-    const volume = market.volumeNum || market.volume || 0;
-    const liquidity = market.liquidityNum || market.liquidity || 0;
-    const positionSize = (bankroll * riskPercent / 100) / (prob / 100);
-    const history = priceHistory[market.id] || [];
-    
-    const chartData = history.length > 0 
-      ? history.map((p, i) => ({ value: p }))
-      : Array(10).fill(0).map((_, i) => ({ value: 50 + (Math.random() - 0.5) * 10 }));
-
-    return (
-      <div 
-        onClick={() => { setSelectedMarket(market); fetchOrderBook(market.id); }}
-        className={`bg-terminal-surface border rounded-lg p-3 cursor-pointer transition-all hover:scale-[1.02] ${
-          rank <= 3 ? 'border-accent-blue' : 'border-terminal-border'
-        }`}
-      >
-        <div className="flex items-center justify-between mb-2">
-          <span className={`text-xs px-1.5 py-0.5 rounded ${
-            rank <= 3 ? 'bg-accent-blue/20 text-accent-blue font-bold' : 'bg-terminal-bg text-terminal-muted'
-          }`}>
-            #{rank}
-          </span>
-          {market.tags?.[0] && (
-            <span className="text-xs px-1.5 py-0.5 bg-terminal-bg rounded text-terminal-muted">
-              {market.tags[0]}
-            </span>
-          )}
-        </div>
-        
-        <h3 className="text-xs font-medium line-clamp-2 mb-2 leading-tight">
-          {market.question}
-        </h3>
-        
-        <div className="h-10 mb-2">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chartData}>
-              <defs>
-                <linearGradient id={`grad${market.id}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor={isGreen ? '#00ff88' : '#ff4444'} stopOpacity={0.4}/>
-                  <stop offset="95%" stopColor={isGreen ? '#00ff88' : '#ff4444'} stopOpacity={0}/>
-                </linearGradient>
-              </defs>
-              <Area 
-                type="monotone" 
-                dataKey="value" 
-                stroke={isGreen ? '#00ff88' : '#ff4444'} 
-                fill={`url(#grad${market.id})`}
-                strokeWidth={1.5}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-        
-        <div className="flex items-center justify-between mb-2">
-          <div className={`text-xl font-bold ${isGreen ? 'text-accent-green' : 'text-accent-red'}`}>
-            {prob.toFixed(0)}%
-          </div>
-          <div className={`text-xs ${(market.oneDayPriceChange || 0) >= 0 ? 'text-accent-green' : 'text-accent-red'}`}>
-            {(market.oneDayPriceChange || 0) >= 0 ? '+' : ''}{(market.oneDayPriceChange || 0).toFixed(1)}%
-          </div>
-        </div>
-        
-        <div className="grid grid-cols-2 gap-1 text-xs">
-          <div className="text-terminal-muted">Vol: {formatVol(volume)}</div>
-          <div className="text-terminal-muted text-right">LiQ: {formatVol(liquidity)}</div>
-        </div>
-        
-        <div className="mt-2 pt-2 border-t border-terminal-border flex justify-between items-center">
-          <span className="text-xs text-terminal-muted">Bet {riskPercent}%</span>
-          <span className="text-sm font-bold text-accent-blue">${positionSize.toFixed(0)}</span>
-        </div>
-        
-        <div className="flex items-center justify-between mt-1 text-xs text-terminal-muted">
-          <Clock className="w-3 h-3" />
-          <span>{market.endsAt ? new Date(market.endsAt).toLocaleDateString() : 'TBD'}</span>
-        </div>
-      </div>
-    );
+  const formatVol = (v: number) => {
+    if (!v) return '$0';
+    if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+    if (v >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
+    return `$${v >= 0.01 ? v.toFixed(0) : v.toFixed(2)}`;
   };
+
+  const formatNum = (n: number) => {
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return n.toFixed(0);
+  };
+
+  const filtered = useMemo(() => {
+    let list = [...markets];
+    if (category !== 'all') list = list.filter(m => m.tags?.some(t => t.toLowerCase().includes(category.toLowerCase())) || m.question?.toLowerCase().includes(category.toLowerCase()));
+    if (sortBy === 'volume') list.sort((a, b) => (b.volumeNum || b.volume || 0) - (a.volumeNum || a.volume || 0));
+    else if (sortBy === 'change') list.sort((a, b) => (b.oneDayPriceChange || 0) - (a.oneDayPriceChange || 0));
+    else list.sort((a, b) => new Date(b.endsAt || b.endDate || 0).getTime() - new Date(a.endsAt || a.endDate || 0).getTime());
+    return list.slice(0, 24);
+  }, [markets, category, sortBy]);
+
+  const topMovers = useMemo(() => {
+    return [...markets]
+      .filter(m => m.active !== false && m.closed !== true)
+      .sort((a, b) => Math.abs(b.oneDayPriceChange || 0) - Math.abs(a.oneDayPriceChange || 0))
+      .slice(0, 16);
+  }, [markets]);
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="text-center">
-          <RefreshCw className="w-12 h-12 animate-spin text-accent-blue mx-auto mb-4" />
-          <div className="text-terminal-muted">Loading markets...</div>
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-deep)]">
+        <div className="text-center space-y-4">
+          <div className="text-5xl orbitron font-black text-[var(--gold)] animate-pulse">CIB</div>
+          <div className="text-[var(--text-muted)] exo">Loading Polymarket data...</div>
+          <div className="w-48 h-1 mx-auto bg-[var(--bg-highlight)] rounded-full overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-[var(--gold)] via-[var(--purple)] to-[var(--cyan)] animate-shimmer w-full rounded-full" style={{backgroundSize:'200% 100%'}} />
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="p-3 min-h-screen">
-      {/* Live Header */}
-      <div className="bg-terminal-surface border border-terminal-border rounded-lg p-4 mb-4">
-        <div className="flex items-center justify-between flex-wrap gap-4">
+    <div className="min-h-screen bg-[var(--bg-deep)]">
+      {/* Header */}
+      <header className="sticky top-0 z-50 glass-panel mx-3 mt-3 px-4 py-3">
+        <div className="flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-2">
-              <Zap className="w-6 h-6 text-accent-blue" />
-              <h1 className="text-xl font-bold">CONFIAENMIBRO TRADING</h1>
-            </div>
-            
-            <div className={`flex items-center gap-2 px-3 py-1 rounded-full ${
-              wsConnected ? 'bg-accent-green/20' : 'bg-terminal-bg'
-            }`}>
-              <Radio className={`w-4 h-4 ${wsConnected ? 'text-accent-green animate-pulse' : 'text-terminal-muted'}`} />
-              <span className={`text-sm ${wsConnected ? 'text-accent-green' : 'text-terminal-muted'}`}>
-                {wsConnected ? 'CONNECTED' : 'CONNECTING...'}
-              </span>
-            </div>
-            
-            {lastUpdate && (
-              <div className="flex items-center gap-1 text-xs text-terminal-muted">
-                <Clock className="w-3 h-3" />
-                <span>{lastUpdate.toLocaleTimeString()}</span>
-              </div>
-            )}
-          </div>
-          
-          <div className="flex items-center gap-4">
-            <div className="text-center">
-              <div className="text-xs text-terminal-muted">Total Volume</div>
-              <div className="text-lg font-bold text-accent-blue">
-                {formatVol(totalVolume)}
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[var(--gold)] to-[var(--gold-dim)] flex items-center justify-center orbitron font-black text-sm text-[var(--bg-deep)]">CIB</div>
+              <div>
+                <div className="text-sm orbitron font-bold text-[var(--gold)] tracking-wide">CONFIAENMIBRO</div>
+                <div className="text-[10px] text-[var(--text-muted)] tracking-widest uppercase">polymarket pro</div>
               </div>
             </div>
-            
-            {/* Wallet Connection */}
-            {wallet.connected ? (
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-2 px-3 py-1 bg-accent-green/20 rounded-lg">
-                  <Wallet className="w-4 h-4 text-accent-green" />
-                  <div className="text-sm">
-                    <div className="text-accent-green font-medium">{formatAddress(wallet.address!)}</div>
-                    <div className="text-xs text-terminal-muted">{wallet.balance} ETH</div>
-                  </div>
-                </div>
-                <button 
-                  onClick={disconnectWallet}
-                  className="terminal-btn text-xs"
-                >
-                  Disconnect
-                </button>
-              </div>
-            ) : (
-              <button 
-                onClick={connectWallet}
-                className="terminal-btn flex items-center gap-2 bg-accent-blue/20 hover:bg-accent-blue/30"
+
+            {authToken && (
+              <button
+                onClick={() => { const m = authMode === 'paper' ? 'live' : 'paper'; setAuthMode(m); localStorage.setItem('cib_mode', m); }}
+                className={`px-3 py-1.5 rounded-lg text-[11px] orbitron font-bold tracking-wider border transition-all duration-200 ${
+                  authMode === 'paper'
+                    ? 'bg-[var(--purple)]/10 text-[var(--purple-bright)] border-[var(--purple)]/30 hover:bg-[var(--purple)]/20'
+                    : 'bg-[var(--green)]/10 text-[var(--green)] border-[var(--green)]/30 hover:bg-[var(--green)]/20'
+                }`}
               >
-                <Plug className="w-4 h-4" />
-                Connect Wallet
+                {authMode === 'PAPER' ? 'PAPER $200' : 'LIVE WALLET'}
               </button>
             )}
-            
-            <div className="flex items-center gap-2">
-              <Wallet className="w-4 h-4 text-terminal-muted" />
-              <input
-                type="number"
-                value={bankroll}
-                onChange={e => setBankroll(Number(e.target.value))}
-                className="terminal-input w-20 text-sm text-right"
-              />
-              <span className="text-xs text-terminal-muted">@</span>
-              <input
-                type="number"
-                value={riskPercent}
-                onChange={e => setRiskPercent(Number(e.target.value))}
-                className="terminal-input w-12 text-sm text-center"
-              />
-              <span className="text-xs text-terminal-muted">%</span>
+
+            <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] orbitron tracking-wider ${
+              wsConnected ? 'text-[var(--green)]' : 'text-[var(--text-muted)]'
+            }`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${wsConnected ? 'bg-[var(--green)] animate-pulse' : 'bg-[var(--text-muted)]'}`} />
+              {wsConnected ? 'LIVE' : 'OFFLINE'}
             </div>
-            
-            <button onClick={fetchMarkets} className="terminal-btn p-2">
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+
+            {lastUpdate && (
+              <span className="text-[10px] text-[var(--text-muted)] orbitron tracking-wider hidden sm:inline">
+                {lastUpdate.toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-4 text-xs">
+              <div>
+                <span className="text-[var(--text-muted)]">Vol </span>
+                <span className="orbitron font-bold text-[var(--gold)]">{formatVol(totalVolume)}</span>
+              </div>
+              <div>
+                <span className="text-[var(--text-muted)]">Mkts </span>
+                <span className="orbitron font-bold text-[var(--text-primary)]">{formatNum(totalMarkets)}</span>
+              </div>
+            </div>
+
+            {wallet.connected ? (
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg text-[11px] orbitron tracking-wider bg-[var(--green)]/10 text-[var(--green)] border border-[var(--green)]/30">
+                  {wallet.address!.slice(0,6)}...{wallet.address!.slice(-4)}
+                </span>
+                <span className="text-[10px] text-[var(--text-muted)] hidden sm:inline">{wallet.balance} ETH</span>
+                <button onClick={disconnectWallet} className="text-[10px] text-[var(--text-muted)] hover:text-[var(--red)] px-1">X</button>
+              </div>
+            ) : (
+              <button onClick={connectWallet} className="px-3 py-1.5 rounded-lg text-[11px] orbitron font-bold tracking-wider bg-[var(--gold)] text-[var(--bg-deep)] hover:bg-[var(--gold-bright)] transition-all duration-200">
+                CONNECT WALLET
+              </button>
+            )}
+
+            {authToken ? (
+              <div className="flex items-center gap-2">
+                <button onClick={() => { const m = authMode === 'paper' ? 'live' : 'paper'; setAuthMode(m); localStorage.setItem('cib_mode', m); }}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] orbitron font-bold tracking-wider border transition-all duration-200 ${
+                    authMode === 'paper'
+                      ? 'bg-[var(--purple)]/10 text-[var(--purple-bright)] border-[var(--purple)]/30'
+                      : 'bg-[var(--green)]/10 text-[var(--green)] border-[var(--green)]/30'
+                  }`}>
+                  {authMode === 'paper' ? 'PAPER $200' : 'LIVE'}
+                </button>
+                <span className="text-[10px] text-[var(--text-secondary)] hidden sm:inline">{authAddress.slice(0,4)}..{authAddress.slice(-3)}</span>
+                <button onClick={() => { setAuthToken(''); setAuthAddress(''); setAuthMode('paper'); localStorage.removeItem('cib_token'); localStorage.removeItem('cib_mode'); }}
+                  className="text-[10px] text-[var(--text-muted)] hover:text-[var(--red)] px-1">X</button>
+              </div>
+            ) : (
+              <button onClick={() => setShowAuth(true)} className="px-3 py-1.5 rounded-lg text-[11px] orbitron font-bold tracking-wider border border-[var(--gold)]/40 text-[var(--gold)] hover:bg-[var(--gold)]/10 transition-all duration-200">
+                SIGN IN
+              </button>
+            )}
+
+            <button onClick={() => setShowBot(!showBot)} className={`px-3 py-1.5 rounded-lg text-[11px] orbitron font-bold tracking-wider border border-[var(--purple)]/30 transition-all duration-200 ${showBot ? 'bg-[var(--purple)]/20 text-[var(--purple-bright)]' : 'bg-[var(--purple)]/10 text-[var(--purple-bright)] hover:bg-[var(--purple)]/20'}`}>
+              BOT
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Live Ticker */}
-      <div className="bg-terminal-bg border border-terminal-border rounded-lg p-2 mb-4 overflow-hidden">
-        <div className="flex items-center gap-4">
-          {sortedMarkets.slice(0, 8).map(m => (
-            <div key={m.id} className="flex items-center gap-2 text-sm whitespace-nowrap">
-              <span className="text-terminal-muted">{m.question.slice(0, 20)}...</span>
-              <span className={formatProb(m.outcomePrices) >= 50 ? 'text-accent-green' : 'text-accent-red'}>
-                {formatProb(m.outcomePrices).toFixed(0)}%
-              </span>
-              <Activity className={`w-3 h-3 ${tick % 2 === 0 ? 'text-accent-green' : 'text-accent-green/50'}`} />
-            </div>
-          ))}
+      {/* Auth Panel - shown when SIGN IN clicked */}
+      {showAuth && !authToken && (
+        <div className="mx-3 mt-2 glass-panel p-4 animate-in">
+          <div className="flex justify-end mb-2">
+            <button onClick={() => setShowAuth(false)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)] text-lg">&times;</button>
+          </div>
+          <AuthPanel
+            onLogin={(t, a, m) => { setAuthToken(t); setAuthAddress(a); setAuthMode(m); setShowAuth(false); }}
+            onLogout={() => { setAuthToken(''); setAuthAddress(''); setAuthMode('paper'); setShowAuth(false); }}
+            token={authToken} address={authAddress} mode={authMode}
+          />
         </div>
-      </div>
+      )}
 
-      {/* Markets Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-        {sortedMarkets.map((market, idx) => (
-          <MarketCard key={market.id} market={market} rank={idx + 1} />
-        ))}
+      {/* Quick Paper login for first-time users */}
+      {!authToken && !showAuth && (
+        <div className="mx-3 mt-2 glass-panel p-3 animate-in">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <span className="text-xs text-[var(--text-muted)]">Quick start with simulated funds </span>
+              <span className="orbitron font-bold text-[var(--gold)] text-sm">$200 USDC</span>
+              <span className="text-xs text-[var(--text-muted)]"> — Paper trading mode</span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={async () => {
+                  try {
+                    const res = await fetch('http://localhost:3001/auth/paper-login', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+                    if (res.ok) {
+                      const { token, user } = await res.json();
+                      localStorage.setItem('cib_token', token);
+                      localStorage.setItem('cib_mode', 'paper');
+                      setAuthToken(token);
+                      setAuthAddress(user?.address || '0xDEMO...0000');
+                      setAuthMode('paper');
+                    }
+                  } catch {}
+                }}
+                className="px-4 py-2 rounded-lg text-xs orbitron font-bold tracking-wider bg-gradient-to-r from-[var(--purple)] to-[var(--cyan)] text-white hover:opacity-90 transition-opacity"
+              >
+                START PAPER TRADING
+              </button>
+              <button onClick={() => setShowAuth(true)} className="px-4 py-2 rounded-lg text-xs orbitron font-bold tracking-wider border border-[var(--border-default)] text-[var(--text-secondary)] hover:border-[var(--gold)]/40 hover:text-[var(--gold)] transition-all duration-200">
+                SIGN IN WITH WALLET
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Logged in info bar */}
+      {authToken && (
+        <div className="mx-3 mt-2 glass-panel p-2 flex items-center gap-4 text-xs">
+          <span className={`w-1.5 h-1.5 rounded-full animate-pulse ${authMode === 'paper' ? 'bg-[var(--purple)]' : 'bg-[var(--green)]'}`} />
+          <span className="text-[var(--text-muted)]">Mode:</span>
+          <span className={`orbitron font-bold tracking-wider ${authMode === 'paper' ? 'text-[var(--purple-bright)]' : 'text-[var(--green)]'}`}>
+            {authMode === 'paper' ? 'PAPER TRADING' : 'LIVE TRADING'}
+          </span>
+          {authMode === 'paper' && <span className="text-[var(--text-muted)]">Balance: <span className="text-[var(--gold)] font-bold orbitron">$200.00 USDC</span></span>}
+          <span className="text-[var(--text-muted)] ml-auto">Click a market card to trade</span>
+        </div>
+      )}
+
+      {/* Bot Panel */}
+      {showBot && authToken && (
+        <div className="mx-3 mt-2 glass-panel p-4 animate-in">
+          <div className="flex justify-end mb-2">
+            <button onClick={() => setShowBot(false)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)] text-lg">&times;</button>
+          </div>
+          <BotPanel token={authToken} />
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex flex-col lg:flex-row gap-3 p-3">
+        {/* Left Sidebar */}
+        <aside className="lg:w-64 shrink-0 space-y-3">
+          <CategoryNav active={category} onChange={setCategory} />
+
+          <div className="glass-panel p-3 space-y-2">
+            <div className="text-[10px] orbitron tracking-widest text-[var(--text-muted)]">SORT BY</div>
+            {(['volume', 'change', 'newest'] as const).map(s => (
+              <button key={s} onClick={() => setSortBy(s)} className={`w-full text-left px-2 py-1.5 rounded text-xs transition-all duration-200 ${sortBy === s ? 'bg-[var(--gold)]/10 text-[var(--gold)] border border-[var(--gold)]/20' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-highlight)]'}`}>
+                {s === 'volume' ? 'Volume' : s === 'change' ? '24h Change' : 'Newest'}
+              </button>
+            ))}
+          </div>
+
+          <div className="glass-panel p-3">
+            <div className="text-[10px] orbitron tracking-widest text-[var(--text-muted)] mb-2">POSITION SIZE</div>
+            <div className="flex items-center gap-2 text-xs">
+              <input type="number" value={bankroll} onChange={e => setBankroll(+e.target.value)} className="w-16 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded px-2 py-1 text-right text-[var(--text-primary)] text-xs" />
+              <span className="text-[var(--text-muted)]">@</span>
+              <input type="number" value={riskPercent} onChange={e => setRiskPercent(+e.target.value)} className="w-12 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded px-1 py-1 text-center text-[var(--text-primary)] text-xs" />
+              <span className="text-[var(--text-muted)]">%</span>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main area */}
+        <main className="flex-1 min-w-0 space-y-3">
+          {/* Live Ticker */}
+          <LiveTicker markets={topMovers} getPrice={getPrice} history={priceHistory} />
+
+          {/* Market Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+            {filtered.map((m, i) => (
+              <MarketCard
+                key={m.id}
+                market={m}
+                rank={i + 1}
+                price={getPrice(m)}
+                liveSnap={livePrices.get(m.conditionId || m.id)}
+                history={priceHistory[m.id] || []}
+                bankroll={bankroll}
+                riskPercent={riskPercent}
+                onClick={() => setSelectedMarket(m)}
+              />
+            ))}
+          </div>
+        </main>
+
+        {/* Right sidebar */}
+        <aside className="lg:w-72 shrink-0 space-y-3">
+          <NewsFeed limit={newsCount} onMore={() => setNewsCount(n => n + 3)} />
+        </aside>
       </div>
 
       {/* Detail Modal */}
       {selectedMarket && (
-        <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4" onClick={() => setSelectedMarket(null)}>
-          <div 
-            className="bg-terminal-surface border border-terminal-border rounded-lg w-full max-w-2xl p-6 max-h-[90vh] overflow-auto" 
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex justify-between items-start mb-4">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-start justify-center z-[100] p-4 pt-16 overflow-auto" onClick={() => setSelectedMarket(null)}>
+          <div className="glass-panel-highlight w-full max-w-4xl p-6 animate-in" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between mb-4">
               <div>
-                <h2 className="text-lg font-semibold">{selectedMarket.question}</h2>
-                <div className="flex items-center gap-2 mt-1">
-                  <span className={`flex items-center gap-1 text-xs ${wsConnected ? 'text-accent-green' : 'text-terminal-muted'}`}>
-                    <Radio className="w-3 h-3" />
-                    {wsConnected ? 'LIVE' : 'OFFLINE'}
-                  </span>
-                  <Eye className="w-3 h-3 text-terminal-muted" />
-                  <span className="text-xs text-terminal-muted">
-                    {selectedMarket.volumeNum || selectedMarket.volume} trades
-                  </span>
+                <div className="text-[10px] orbitron tracking-widest text-[var(--gold)] mb-1">
+                  {selectedMarket.tags?.[0]?.toUpperCase() || 'MARKET'} {selectedMarket.groupItemTitle ? ` / ${selectedMarket.groupItemTitle}` : ''}
+                </div>
+                <h2 className="text-lg font-semibold exo leading-snug">{selectedMarket.question}</h2>
+                <div className="flex gap-3 mt-2 text-xs text-[var(--text-muted)]">
+                  <span>Vol {formatVol(selectedMarket.volumeNum || selectedMarket.volume || 0)}</span>
+                  <span>OI {formatNum(selectedMarket.openInterest || 0)}</span>
+                  {selectedMarket.endsAt && <span>Ends {new Date(selectedMarket.endsAt).toLocaleDateString()}</span>}
                 </div>
               </div>
-              <button onClick={() => setSelectedMarket(null)} className="text-2xl">×</button>
+              <button onClick={() => setSelectedMarket(null)} className="text-2xl text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors">&times;</button>
             </div>
 
-            {/* Live Price Display */}
-            <div className={`grid grid-cols-2 gap-4 mb-4 ${
-              priceDirection === 'up' ? 'ring-2 ring-accent-green rounded-lg' : 
-              priceDirection === 'down' ? 'ring-2 ring-accent-red rounded-lg' : ''
-            }`}>
-              <div className="bg-terminal-bg rounded p-4 text-center">
-                <div className="text-xs text-terminal-muted mb-2">YES</div>
-                <div className={`text-4xl font-bold ${
-                  priceDirection === 'up' ? 'text-accent-green animate-pulse' : 
-                  priceDirection === 'down' ? 'text-accent-red' : 'text-accent-green'
-                }`}>
-                  {livePrice ? (livePrice * 100).toFixed(1) : formatProb(selectedMarket.outcomePrices).toFixed(1)}%
-                </div>
-                {priceDirection === 'up' && <TrendingUp className="w-6 h-6 text-accent-green mx-auto mt-2" />}
-              </div>
-              <div className="bg-terminal-bg rounded p-4 text-center">
-                <div className="text-xs text-terminal-muted mb-2">NO</div>
-                <div className="text-4xl font-bold text-accent-red">
-                  {livePrice ? ((1 - livePrice) * 100).toFixed(1) : (100 - formatProb(selectedMarket.outcomePrices)).toFixed(1)}%
-                </div>
-                {priceDirection === 'down' && <TrendingDown className="w-6 h-6 text-accent-red mx-auto mt-2" />}
-              </div>
-            </div>
-
-            {/* Order Book */}
-            {orderBook && (
-              <div className="grid grid-cols-2 gap-4 mb-4">
-                <div className="bg-terminal-bg rounded p-3">
-                  <div className="text-xs text-terminal-muted mb-2">BIDS (YES)</div>
-                  {orderBook.bids?.slice(0, 8).map((bid, i) => (
-                    <div key={i} className="flex justify-between text-sm py-0.5">
-                      <span className="text-accent-green">{(bid.price * 100).toFixed(0)}%</span>
-                      <span className="text-terminal-muted">{bid.size}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="bg-terminal-bg rounded p-3">
-                  <div className="text-xs text-terminal-muted mb-2">ASKS (NO)</div>
-                  {orderBook.asks?.slice(0, 8).map((ask, i) => (
-                    <div key={i} className="flex justify-between text-sm py-0.5">
-                      <span className="text-accent-red">{(ask.price * 100).toFixed(0)}%</span>
-                      <span className="text-terminal-muted">{ask.size}</span>
-                    </div>
-                  ))}
+            {/* Price display */}
+            <div className="grid grid-cols-2 gap-4 mb-4">
+              <div className="bg-[var(--bg-surface)] rounded-xl p-5 text-center border border-[var(--border-subtle)]">
+                <div className="text-[10px] orbitron tracking-widest text-[var(--text-muted)] mb-2">YES</div>
+                <div className="text-5xl orbitron font-black text-[var(--green)]">{(getPrice(selectedMarket) * 100).toFixed(1)}%</div>
+                <div className="mt-2 h-16">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={priceHistory[selectedMarket.id]?.map((p,i) => ({ v: p })) || []}>
+                      <defs><linearGradient id="yesGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#10B981" stopOpacity={0.3}/><stop offset="100%" stopColor="#10B981" stopOpacity={0}/></linearGradient></defs>
+                      <Area type="monotone" dataKey="v" stroke="#10B981" fill="url(#yesGrad)" strokeWidth={2} dot={false} isAnimationActive={true} />
+                    </AreaChart>
+                  </ResponsiveContainer>
                 </div>
               </div>
-            )}
-
-            {/* Calculator */}
-            <div className="bg-terminal-bg rounded p-4 mb-4">
-              <div className="flex items-center gap-2 mb-3">
-                <DollarSign className="w-4 h-4 text-accent-blue" />
-                <div className="text-sm font-medium">POSITION CALCULATOR</div>
-              </div>
-              <div className="grid grid-cols-3 gap-4 text-center">
-                <div>
-                  <div className="text-xs text-terminal-muted">Your Bankroll</div>
-                  <div className="text-xl font-bold">${bankroll}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-terminal-muted">Risk Amount</div>
-                  <div className="text-xl font-bold text-accent-blue">${(bankroll * riskPercent / 100).toFixed(0)}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-terminal-muted">Max Shares</div>
-                  <div className="text-xl font-bold text-accent-green">
-                    {((bankroll * riskPercent / 100) / (formatProb(selectedMarket.outcomePrices) / 100)).toFixed(0)}
-                  </div>
-                </div>
-              </div>
-              <div className="mt-3 pt-3 border-t border-terminal-border text-center">
-                <div className="text-xs text-terminal-muted">If YES wins at 100%</div>
-                <div className="text-2xl font-bold text-accent-green">
-                  +${((bankroll * riskPercent / 100) / (formatProb(selectedMarket.outcomePrices) / 100)).toFixed(0)}
-                </div>
-                <div className="text-xs text-terminal-muted">
-                  ROI: {((100 / formatProb(selectedMarket.outcomePrices)) * 100 - 100).toFixed(0)}%
+              <div className="bg-[var(--bg-surface)] rounded-xl p-5 text-center border border-[var(--border-subtle)]">
+                <div className="text-[10px] orbitron tracking-widest text-[var(--text-muted)] mb-2">NO</div>
+                <div className="text-5xl orbitron font-black text-[var(--red)]">{((1 - getPrice(selectedMarket)) * 100).toFixed(1)}%</div>
+                <div className="mt-2 h-16">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={priceHistory[selectedMarket.id]?.map((p,i) => ({ v: 1 - p })) || []}>
+                      <defs><linearGradient id="noGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#EF4444" stopOpacity={0.3}/><stop offset="100%" stopColor="#EF4444" stopOpacity={0}/></linearGradient></defs>
+                      <Area type="monotone" dataKey="v" stroke="#EF4444" fill="url(#noGrad)" strokeWidth={2} dot={false} isAnimationActive={true} />
+                    </AreaChart>
+                  </ResponsiveContainer>
                 </div>
               </div>
             </div>
 
-            {/* Stats */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="bg-terminal-bg rounded p-3">
-                <div className="text-xs text-terminal-muted">Volume</div>
-                <div className="font-bold">{formatVol(selectedMarket.volume)}</div>
-              </div>
-              <div className="bg-terminal-bg rounded p-3">
-                <div className="text-xs text-terminal-muted">Liquidity</div>
-                <div className="font-bold">{formatVol(selectedMarket.liquidity)}</div>
-              </div>
-              <div className="bg-terminal-bg rounded p-3">
-                <div className="text-xs text-terminal-muted">24h Change</div>
-                <div className={`font-bold ${(selectedMarket.oneDayPriceChange || 0) >= 0 ? 'text-accent-green' : 'text-accent-red'}`}>
-                  {(selectedMarket.oneDayPriceChange || 0) >= 0 ? '+' : ''}{(selectedMarket.oneDayPriceChange || 0).toFixed(1)}%
-                </div>
-              </div>
-              <div className="bg-terminal-bg rounded p-3">
-                <div className="text-xs text-terminal-muted">End Date</div>
-                <div className="font-bold">{selectedMarket.endsAt ? new Date(selectedMarket.endsAt).toLocaleDateString() : 'TBD'}</div>
-              </div>
-            </div>
-
-            {/* Place Bet Button (if wallet connected) */}
-            {wallet.connected && (
-              <div className="mt-4 pt-4 border-t border-terminal-border">
-                <button className="w-full terminal-btn py-3 text-lg font-bold bg-accent-green/20 hover:bg-accent-green/30 text-accent-green">
-                  Place Bet (Coming Soon)
-                </button>
-                <div className="text-xs text-terminal-muted text-center mt-2">
-                  Wallet integration ready for betting
-                </div>
+            {/* Trading */}
+            {authToken && (
+              <div className="mt-4 pt-4 border-t border-[var(--border-subtle)]">
+                <TradingPanel
+                  marketId={selectedMarket.id}
+                  tokenId={selectedMarket.clobTokenIds?.[0] || selectedMarket.conditionId}
+                  yesPrice={getPrice(selectedMarket) * 100}
+                  token={authToken}
+                  mode={authMode}
+                  marketQuestion={selectedMarket.question}
+                />
               </div>
             )}
           </div>
         </div>
       )}
+
+      {/* Background particles */}
+      <Particles />
+    </div>
+  );
+}
+
+function MarketCard({ market, rank, price, liveSnap, history, bankroll, riskPercent, onClick }: {
+  market: Market; rank: number; price: number; liveSnap?: PriceSnapshot;
+  history: number[]; bankroll: number; riskPercent: number; onClick: () => void;
+}) {
+  const prob = price * 100;
+  const posSize = (bankroll * riskPercent / 100) / (prob / 100);
+  const volume = market.volumeNum || market.volume || 0;
+  const change = market.oneDayPriceChange || 0;
+  const flashClass = liveSnap?.direction === 'up' ? 'price-up' : liveSnap?.direction === 'down' ? 'price-down' : '';
+
+  const chartData = history.length > 0
+    ? history.map((p, i) => ({ v: p * 100 }))
+    : [{ v: prob }, { v: prob }];
+
+  const isHot = volume > 500000;
+  const isNew = rank <= 3;
+
+  return (
+    <div
+      onClick={onClick}
+      className={`glass-panel p-4 cursor-pointer transition-all duration-300 hover:scale-[1.01] hover:border-[var(--gold)]/30 group ${flashClass} ${isHot ? 'glow-border' : ''}`}
+    >
+      <div className="flex items-start justify-between mb-2">
+        <div className="flex items-center gap-1.5">
+          {isHot && <span className="text-[9px] orbitron tracking-wider px-1.5 py-0.5 rounded bg-[var(--red)]/10 text-[var(--red)]">HOT</span>}
+          {isNew && <span className="text-[9px] orbitron tracking-wider px-1.5 py-0.5 rounded bg-[var(--gold)]/10 text-[var(--gold)]">TOP</span>}
+          <span className="text-[9px] text-[var(--text-muted)] tracking-wider uppercase">{market.tags?.[0] || 'MARKET'}</span>
+        </div>
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+          <span>{formatNum(volume)} vol</span>
+        </div>
+      </div>
+
+      <div className="text-sm exo font-medium leading-snug mb-3 line-clamp-2 group-hover:text-[var(--gold)] transition-colors duration-200">
+        {market.question}
+      </div>
+
+      <div className="flex items-end justify-between">
+        <div className="flex-1">
+          <div className="flex items-baseline gap-2">
+            <span className="text-3xl orbitron font-bold text-[var(--green)]">
+              {prob.toFixed(1)}%
+            </span>
+            <span className={`text-xs orbitron ${change >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'}`}>
+              {change >= 0 ? '+' : ''}{change.toFixed(1)}%
+            </span>
+          </div>
+          <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+            Bet {posSize.toFixed(0)} sh · ROI {(100 / prob * 100 - 100).toFixed(0)}%
+          </div>
+        </div>
+
+        <div className="w-24 h-10">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chartData}>
+              <defs>
+                <linearGradient id={`grad-${market.id}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={prob >= 50 ? '#10B981' : '#EF4444'} stopOpacity={0.25}/>
+                  <stop offset="100%" stopColor={prob >= 50 ? '#10B981' : '#EF4444'} stopOpacity={0}/>
+                </linearGradient>
+              </defs>
+              <Area type="monotone" dataKey="v" stroke={prob >= 50 ? '#10B981' : '#EF4444'} fill={`url(#grad-${market.id})`} strokeWidth={1.5} dot={false} isAnimationActive={true} animationDuration={800} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatNum(n: number): string {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return n >= 1 ? n.toFixed(0) : n.toFixed(2);
+}
+function formatVol(v: number): string {
+  if (!v) return '$0';
+  if (v >= 1e6) return `$${(v/1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `$${(v/1e3).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
+function Particles() {
+  if (typeof window === 'undefined') return null;
+  return (
+    <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden" aria-hidden="true">
+      {Array.from({ length: 25 }).map((_, i) => (
+        <span key={i} className="data-particle" style={{
+          left: `${Math.random() * 100}%`,
+          top: `${Math.random() * 100}%`,
+          animationDelay: `${Math.random() * 4}s`,
+          animationDuration: `${2 + Math.random() * 4}s`,
+          fontSize: `${8 + Math.random() * 6}px`,
+        }}>
+          {['$','₿','⟠','◈','⬡','◉','✦','·','USDC','ETH','MATIC'][i % 11]}
+        </span>
+      ))}
     </div>
   );
 }
